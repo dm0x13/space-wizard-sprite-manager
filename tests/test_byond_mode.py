@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from sprite_manager import dmi_reader, sprite_reader, paths, settings
+from sprite_manager import dmi_reader, sprite_reader, paths, settings, upload
 from sprite_manager.index import SpriteIndex
 
 
@@ -122,4 +122,41 @@ def test_build_index_full_scan_clears_stale_rows(tmp_path):
         assert idx.query() == []
     finally:
         idx.close()
+
+
+def test_upload_to_dmi_replaces_whole_file_and_locks_format(tmp_path):
+    """Update on a BYOND .dmi swaps the WHOLE file, and only accepts a .dmi.
+
+    A .dmi is a single packed sheet, so per-state PNG replacement is impossible;
+    instead the whole file is replaced with another .dmi. A .png candidate is
+    rejected (format-locked). Regression: the old path tried to write
+    '<file>.dmi/__empty__.png.tmp' (inside a file) -> [Errno 2] crash.
+    """
+    import pytest
+
+    dmi = tmp_path / "thing.dmi"
+    _make_dmi(dmi, cell=4, states=[("idle", 1, 1)])
+    before = dmi.read_bytes()
+
+    # A .png candidate is rejected (wrong format for a .dmi target).
+    png = tmp_path / "incoming.png"
+    Image.new("RGBA", (4, 4), (1, 2, 3, 255)).save(png)
+    bad = upload.validate_upload(dmi, "idle", png)
+    assert bad.ok is False
+    assert ".dmi" in bad.reason
+    with pytest.raises(ValueError):
+        upload.apply_upload(dmi, "idle", png)
+    assert dmi.read_bytes() == before  # untouched
+
+    # A .dmi candidate is accepted and replaces the whole file.
+    replacement = tmp_path / "replacement.dmi"
+    _make_dmi(replacement, cell=8, states=[("walk", 4, 2)])
+    repl_bytes = replacement.read_bytes()
+    good = upload.validate_upload(dmi, "idle", replacement)
+    assert good.ok is True
+    upload.apply_upload(dmi, "idle", replacement)
+    assert dmi.read_bytes() == repl_bytes
+    assert not (tmp_path / "thing.dmi.tmp").exists()
+
+
 

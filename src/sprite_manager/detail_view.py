@@ -379,32 +379,46 @@ class DetailView(QWidget):
     # ------------------------------------------------------------------ #
     # Drag & drop
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _first_png_from_mime(mime) -> str | None:
-        """Return the first dropped local ``.png`` path, or ``None``."""
+    def _drop_prompt(self) -> str:
+        """Drop-zone prompt text for the current target format."""
+        return f"Drop a {self._expected_suffix()} here to replace this sprite"
+
+    def _expected_suffix(self) -> str:
+        """Allowed replacement extension for the current target.
+
+        A BYOND ``.dmi`` is replaced whole-file with another ``.dmi``; an SS14
+        ``.rsi`` state is replaced with a ``.png``.
+        """
+        if self._rsi_dir is not None and str(self._rsi_dir).lower().endswith(".dmi"):
+            return ".dmi"
+        return ".png"
+
+    def _first_candidate_from_mime(self, mime) -> str | None:
+        """Return the first dropped local file matching the expected suffix."""
         if not mime.hasUrls():
             return None
+        want = self._expected_suffix()
         for url in mime.urls():
             if url.isLocalFile():
                 path = url.toLocalFile()
-                if path.lower().endswith(".png"):
+                if path.lower().endswith(want):
                     return path
         return None
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
-        if self._state is not None and self._first_png_from_mime(event.mimeData()):
+        if self._state is not None and self._first_candidate_from_mime(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event) -> None:  # noqa: N802 - Qt override
-        if self._state is not None and self._first_png_from_mime(event.mimeData()):
+        if self._state is not None and self._first_candidate_from_mime(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt override
-        png = self._first_png_from_mime(event.mimeData())
+        png = self._first_candidate_from_mime(event.mimeData())
         if png is None:
             event.ignore()
             return
@@ -424,6 +438,7 @@ class DetailView(QWidget):
         self.pause()
         self._rsi_dir = rsi_dir
         self._meta = rsi_reader.read_meta(rsi_dir)
+        self._drop_zone.setText(self._drop_prompt())
 
         self._states_list.blockSignals(True)
         self._states_list.clear()
@@ -621,13 +636,15 @@ class DetailView(QWidget):
     # Upload panel
     # ------------------------------------------------------------------ #
     def _on_pick_file(self) -> None:
-        """Open a file dialog to pick a ``.png`` candidate for the state."""
+        """Open a file dialog to pick a replacement for the current target."""
         if self._state is None:
             self._verdict_label.setText("Select a state before updating it.")
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Choose replacement PNG", "", "PNG images (*.png)"
-        )
+        if self._expected_suffix() == ".dmi":
+            title, filt = "Choose replacement .dmi", "BYOND DMI (*.dmi)"
+        else:
+            title, filt = "Choose replacement PNG", "PNG images (*.png)"
+        path, _ = QFileDialog.getOpenFileName(self, title, "", filt)
         if path:
             self.set_candidate(path)
 
@@ -753,7 +770,7 @@ class DetailView(QWidget):
         self._set_confirm_enabled(False)
         self._verdict_label.setText("")
         self._preview_after.clear()
-        self._drop_zone.setText("Drop a .png here to replace this state")
+        self._drop_zone.setText(self._drop_prompt())
         self._render_before_preview()
 
     # ------------------------------------------------------------------ #

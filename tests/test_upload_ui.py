@@ -187,7 +187,7 @@ def test_drop_event_feeds_candidate(two_state_rsi):
 
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(cand))])
-    got = detail_view.DetailView._first_png_from_mime(mime)
+    got = view._first_candidate_from_mime(mime)
     assert got is not None
     assert Path(got) == cand
 

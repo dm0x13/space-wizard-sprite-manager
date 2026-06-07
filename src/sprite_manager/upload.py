@@ -32,6 +32,7 @@ from pathlib import Path
 from PIL import Image
 
 from sprite_manager import rsi_reader
+from sprite_manager.dmi_convert.dmi import parse_dmi_file
 
 # Default delay (seconds) used to pad a state's delay list when the frame count
 # grows and there is no prior value to reuse.
@@ -79,6 +80,23 @@ def validate_upload(rsi_dir, state_name: str, new_png_path) -> UploadCheck:
     """
     rsi_dir = Path(rsi_dir)
     new_png_path = Path(new_png_path)
+
+    # A BYOND .dmi is a single packed sheet (all states in one file), so it is
+    # replaced WHOLE-FILE with another .dmi (not per-state). Lock the format:
+    # a .dmi target accepts only a .dmi replacement.
+    if rsi_dir.suffix.lower() == ".dmi" or rsi_dir.is_file():
+        if new_png_path.suffix.lower() != ".dmi":
+            return UploadCheck(
+                ok=False,
+                reason="A .dmi sprite can only be replaced with another .dmi file.",
+            )
+        if not new_png_path.exists():
+            return UploadCheck(ok=False, reason=f"new .dmi not found: {new_png_path}")
+        try:
+            parse_dmi_file(new_png_path)
+        except Exception as exc:  # noqa: BLE001 - any parse failure is a hard reject
+            return UploadCheck(ok=False, reason=f"not a valid .dmi file: {exc}")
+        return UploadCheck(ok=True, reason="")
 
     # meta.json is OPTIONAL. When present, the full single-row cell validation
     # runs. When absent or unreadable, we do NOT reject -- we fall back to a
@@ -258,6 +276,40 @@ def apply_upload(rsi_dir, state_name: str, new_png_path) -> None:
     check = validate_upload(rsi_dir, state_name, new_png_path)
     if not check.ok:
         raise ValueError(f"upload rejected: {check.reason}")
+
+    # BYOND .dmi: replace the whole file atomically (state_name is irrelevant;
+    # the .dmi is one packed sheet). Snapshot for rollback, then temp+replace.
+    if rsi_dir.suffix.lower() == ".dmi" or rsi_dir.is_file():
+        orig = rsi_dir.read_bytes() if rsi_dir.exists() else None
+        try:
+            new_bytes = new_png_path.read_bytes()
+        except PermissionError as exc:
+            raise PermissionError(
+                f"cannot read source .dmi (is it open in another program?): "
+                f"{new_png_path} ({exc})"
+            ) from exc
+        try:
+            _write_bytes_atomic(rsi_dir, new_bytes)
+        except PermissionError as exc:
+            if orig is not None:
+                try:
+                    rsi_dir.write_bytes(orig)
+                except OSError:
+                    pass
+            raise PermissionError(
+                f"could not replace {rsi_dir} (a file may be locked by another "
+                f"program such as Aseprite); original left intact: {exc}"
+            ) from exc
+        except BaseException as exc:
+            if orig is not None:
+                try:
+                    rsi_dir.write_bytes(orig)
+                except OSError:
+                    pass
+            raise RuntimeError(
+                f"replacing {rsi_dir} failed and was rolled back: {exc}"
+            ) from exc
+        return
 
     # meta.json is optional. When present we may surgically update delays; when
     # absent we just replace the PNG by convention.
