@@ -1,0 +1,82 @@
+name: Release
+
+# Build standalone binaries for Windows, macOS and Linux, and attach them to a
+# GitHub Release. Trigger by pushing a version tag, e.g. v0.1.0
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: space-wizard-sprite-manager-windows
+          - os: macos-latest
+            asset: space-wizard-sprite-manager-macos
+          - os: ubuntu-latest
+            asset: space-wizard-sprite-manager-linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Generate icons
+        run: python assets/make_icon.py
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -p no:faulthandler -q
+
+      - name: Build
+        run: python -m PyInstaller sprite-manager.spec --noconfirm --clean
+
+      - name: Package (zip)
+        shell: bash
+        run: |
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "../${{ matrix.asset }}.zip" sprite-manager
+          else
+            zip -r "../${{ matrix.asset }}.zip" sprite-manager
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}.zip
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true

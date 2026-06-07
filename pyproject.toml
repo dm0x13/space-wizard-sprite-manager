@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sprite-manager"
+version = "0.1.0"
+description = "Space Wizard Sprite Manager - desktop tool for browsing/managing SS14 RSI and BYOND DMI assets"
+authors = [{ name = "dm0x13" }]
+license = { text = "MIT" }
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["PySide6>=6.6", "Pillow>=10.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4", "pyinstaller>=6"]
+
+[project.scripts]
+sprite-manager = "sprite_manager.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
