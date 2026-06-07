@@ -183,3 +183,31 @@ def test_locked_file_recovery_keeps_original(rsi_dir, monkeypatch):
     assert not (rsi_dir / "anim.png.tmp").exists()
     assert not (rsi_dir / "meta.json.tmp").exists()
 
+
+# --- Test E: no meta.json -> plain PNG replace is allowed -------------------
+def test_upload_without_meta_json_is_allowed(tmp_path):
+    """A folder with a loose PNG and NO meta.json must still accept an upload.
+
+    Regression: validate_upload used to hard-reject when meta.json was missing,
+    which blocked replacing loose sprites. With no meta the check falls back to
+    a plain like-for-like PNG replace.
+    """
+    folder = tmp_path / "loose"
+    folder.mkdir()
+    target = folder / "thing.png"
+    Image.new("RGBA", (CELL, CELL), (10, 20, 30, 255)).save(target)
+    assert not (folder / "meta.json").exists()
+
+    incoming = _row_png(tmp_path / "incoming.png", cols=1, color=(99, 0, 0, 255))
+
+    check = upload.validate_upload(folder, "thing", incoming)
+    assert check.ok is True
+    assert check.reason == ""
+
+    upload.apply_upload(folder, "thing", incoming)
+
+    # The PNG was replaced and no meta.json was fabricated.
+    assert target.read_bytes() == Path(incoming).read_bytes()
+    assert not (folder / "meta.json").exists()
+
+

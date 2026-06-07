@@ -80,24 +80,29 @@ def validate_upload(rsi_dir, state_name: str, new_png_path) -> UploadCheck:
     rsi_dir = Path(rsi_dir)
     new_png_path = Path(new_png_path)
 
+    # meta.json is OPTIONAL. When present, the full single-row cell validation
+    # runs. When absent or unreadable, we do NOT reject -- we fall back to a
+    # plain like-for-like PNG replace validated against the current target PNG.
+    meta = None
     try:
         meta = rsi_reader.read_meta(rsi_dir)
-    except FileNotFoundError:
-        return UploadCheck(ok=False, reason=f"meta.json not found in {rsi_dir}")
-    except (ValueError, json.JSONDecodeError) as exc:
-        return UploadCheck(ok=False, reason=f"meta.json is unreadable: {exc}")
+    except (FileNotFoundError, ValueError, json.JSONDecodeError):
+        meta = None
 
-    state = _find_state(meta, state_name)
-    if state is None:
+    state = _find_state(meta, state_name) if meta is not None else None
+    if meta is not None and state is None:
         return UploadCheck(
             ok=False, reason=f"state {state_name!r} not found in {rsi_dir}"
         )
 
-    cell_w, cell_h = meta.size
-    if cell_w <= 0 or cell_h <= 0:
-        return UploadCheck(
-            ok=False, reason=f"RSI declares non-positive cell size {meta.size}"
-        )
+    # Resolve the target PNG: from meta when available, else by convention.
+    if state is not None:
+        target_png = state.png_path
+        directions = max(1, state.directions)
+    else:
+        safe = state_name if state_name != "" else "__empty__"
+        target_png = rsi_dir / f"{safe}.png"
+        directions = 1
 
     try:
         with Image.open(new_png_path) as img:
@@ -107,50 +112,75 @@ def validate_upload(rsi_dir, state_name: str, new_png_path) -> UploadCheck:
     except Exception as exc:  # noqa: BLE001 - any decode failure is a hard reject
         return UploadCheck(ok=False, reason=f"new PNG cannot be opened: {exc}")
 
-    directions = max(1, state.directions)
+    # --- meta-driven validation (single horizontal row of cells) ------------
+    if meta is not None:
+        cell_w, cell_h = meta.size
+        if cell_w <= 0 or cell_h <= 0:
+            return UploadCheck(
+                ok=False,
+                reason=f"RSI declares non-positive cell size {meta.size}",
+                directions=directions,
+            )
 
-    if new_h != cell_h:
+        if new_h != cell_h:
+            return UploadCheck(
+                ok=False,
+                reason=(
+                    f"height {new_h} != cell height {cell_h}; the RSI layout is a "
+                    "single horizontal row of cells"
+                ),
+                directions=directions,
+                cell_size=(cell_w, cell_h),
+            )
+
+        if new_w % cell_w != 0:
+            return UploadCheck(
+                ok=False,
+                reason=(
+                    f"width {new_w} is not a multiple of cell width {cell_w}; the "
+                    "row must be a whole number of cells"
+                ),
+                directions=directions,
+                cell_size=(cell_w, cell_h),
+            )
+
+        new_cols = new_w // cell_w
+        old_cols = 0
+        if target_png.exists():
+            try:
+                with Image.open(target_png) as cur:
+                    old_cols = cur.size[0] // cell_w
+            except Exception:  # noqa: BLE001 - unreadable current png -> "no cols"
+                old_cols = 0
+
         return UploadCheck(
-            ok=False,
-            reason=(
-                f"height {new_h} != cell height {cell_h}; the RSI layout is a "
-                "single horizontal row of cells"
-            ),
+            ok=True,
+            reason="",
+            new_cols=new_cols,
+            old_cols=old_cols,
+            frame_count_changed=(new_cols != old_cols),
             directions=directions,
             cell_size=(cell_w, cell_h),
         )
 
-    if new_w % cell_w != 0:
-        return UploadCheck(
-            ok=False,
-            reason=(
-                f"width {new_w} is not a multiple of cell width {cell_w}; the "
-                "row must be a whole number of cells"
-            ),
-            directions=directions,
-            cell_size=(cell_w, cell_h),
-        )
-
-    new_cols = new_w // cell_w
-
-    # Existing column count: from the current state PNG width, when it exists.
-    old_cols = 0
-    if state.png_path.exists():
+    # --- no meta.json: plain PNG replace -----------------------------------
+    # Accept the new PNG as-is. If a current PNG exists, flag (but never block)
+    # a size change so the UI can warn; otherwise it's a free write.
+    if target_png.exists():
         try:
-            with Image.open(state.png_path) as cur:
-                old_cols = cur.size[0] // cell_w
-        except Exception:  # noqa: BLE001 - treat unreadable current png as "no cols"
-            old_cols = 0
+            with Image.open(target_png) as cur:
+                cur_w, cur_h = cur.size
+        except Exception:  # noqa: BLE001 - unreadable current png: treat as no size
+            cur_w, cur_h = new_w, new_h
+        return UploadCheck(
+            ok=True,
+            reason="",
+            directions=directions,
+            cell_size=(new_w, new_h),
+            frame_count_changed=((new_w, new_h) != (cur_w, cur_h)),
+        )
 
-    return UploadCheck(
-        ok=True,
-        reason="",
-        new_cols=new_cols,
-        old_cols=old_cols,
-        frame_count_changed=(new_cols != old_cols),
-        directions=directions,
-        cell_size=(cell_w, cell_h),
-    )
+    return UploadCheck(ok=True, reason="", directions=directions, cell_size=(new_w, new_h))
 
 
 def _reclamp_delays(
@@ -229,16 +259,28 @@ def apply_upload(rsi_dir, state_name: str, new_png_path) -> None:
     if not check.ok:
         raise ValueError(f"upload rejected: {check.reason}")
 
-    meta = rsi_reader.read_meta(rsi_dir)
-    state = _find_state(meta, state_name)
-    assert state is not None  # validate_upload already confirmed it exists
+    # meta.json is optional. When present we may surgically update delays; when
+    # absent we just replace the PNG by convention.
+    meta = None
+    try:
+        meta = rsi_reader.read_meta(rsi_dir)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError):
+        meta = None
 
-    png_target = state.png_path
+    state = _find_state(meta, state_name) if meta is not None else None
+
+    if state is not None:
+        png_target = state.png_path
+    else:
+        safe = state_name if state_name != "" else "__empty__"
+        png_target = rsi_dir / f"{safe}.png"
+
     meta_path = rsi_dir / "meta.json"
+    has_meta = meta is not None and meta_path.exists()
 
     # --- Snapshot originals for recovery -------------------------------------
     orig_png: bytes | None = png_target.read_bytes() if png_target.exists() else None
-    orig_meta: bytes = meta_path.read_bytes()
+    orig_meta: bytes | None = meta_path.read_bytes() if has_meta else None
 
     # Read the new PNG payload up front so a copy failure happens before we
     # touch the live asset.
@@ -256,8 +298,8 @@ def apply_upload(rsi_dir, state_name: str, new_png_path) -> None:
         _write_bytes_atomic(png_target, new_png_bytes)
         png_replaced = True
 
-        # --- Step 4: surgical meta delays update (only if needed) ------------
-        if check.frame_count_changed and state.delays:
+        # --- Step 4: surgical meta delays update (only when meta exists) -----
+        if has_meta and state is not None and check.frame_count_changed and state.delays:
             directions = max(1, state.directions)
             frames_per_dir = max(1, check.new_cols // directions)
             new_delays = _reclamp_delays(state.delays, directions, frames_per_dir)
@@ -291,21 +333,22 @@ def _restore(
     png_target: Path,
     orig_png: bytes | None,
     meta_path: Path,
-    orig_meta: bytes,
+    orig_meta: bytes | None,
     png_replaced: bool,
 ) -> None:
     """Best-effort restoration of originals after a failed write sequence.
 
-    Restores meta.json unconditionally (its only legitimate change is the
+    Restores meta.json when it existed (its only legitimate change is the
     surgical delays edit) and the PNG only if we had already replaced it.
     Restoration uses direct writes (not atomic) because the goal is solely to
     return the bytes to their prior state; failures here are swallowed so the
     original exception propagates.
     """
-    try:
-        meta_path.write_bytes(orig_meta)
-    except OSError:
-        pass
+    if orig_meta is not None:
+        try:
+            meta_path.write_bytes(orig_meta)
+        except OSError:
+            pass
 
     if png_replaced:
         try:
