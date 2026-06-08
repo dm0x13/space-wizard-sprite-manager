@@ -3,7 +3,9 @@
 A native desktop tool for browsing, previewing, and managing pixel-art sprites —
 both **SS14 `.rsi`** and **BYOND `.dmi`** formats.
 
-![icon](assets/icon.png)
+<p align="center"><img src="assets/icon.png" width="96" alt="Space Wizard Sprite Manager"></p>
+
+![Browse view](docs/screenshots/browse.png)
 
 ## Features
 
@@ -25,6 +27,12 @@ both **SS14 `.rsi`** and **BYOND `.dmi`** formats.
   staging folder, never inside `Resources/Textures`).
 - **Quality of life.** Right-click → *Open in Explorer*; favorites; recently
   opened; open-in-Aseprite; light / dark / system theme; per-project state.
+
+## Screenshots
+
+| Detail view (states, animation, zoom, upload, history) | Converter (DMI → RSI) |
+|---|---|
+| ![Detail view](docs/screenshots/detail.png) | ![Converter](docs/screenshots/converter.png) |
 
 ## Requirements
 
